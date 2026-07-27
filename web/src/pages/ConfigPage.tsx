@@ -248,6 +248,19 @@ export function ConfigPage() {
                   }}
                 />
               </div>
+              <div className="w-20">
+                <label className="text-xs text-muted-foreground">{t('config.ds_core.accounts.concurrent')}</label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={a.concurrent_permits ?? 1}
+                  onChange={(e) => {
+                    const next = [...config.ds_core.accounts];
+                    next[i] = { ...next[i], concurrent_permits: Math.max(1, Number(e.target.value)) };
+                    update(['ds_core', 'accounts'], next);
+                  }}
+                />
+              </div>
               <Button
                 variant="ghost"
                 size="icon"
@@ -264,7 +277,7 @@ export function ConfigPage() {
             onClick={() =>
               update(['ds_core', 'accounts'], [
                 ...config.ds_core.accounts,
-                { email: '', mobile: '', area_code: '', password: '', proxy: '' },
+                { email: '', mobile: '', area_code: '', password: '', proxy: '', concurrent_permits: 1 },
               ])
             }
           >

@@ -112,6 +112,8 @@ export interface AccountStatus {
   last_released_ms: number;
   error_count: number;
   proxy: string;
+  used_permits: number;
+  concurrent_permits: number;
 }
 
 export interface AdminStatusResponse {
@@ -166,6 +168,7 @@ export interface AccountEntry {
   area_code: string;
   password: string;
   proxy: string;
+  concurrent_permits: number;
 }
 
 export interface DsCoreConfig {

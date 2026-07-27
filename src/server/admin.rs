@@ -107,6 +107,7 @@ pub struct AccountView {
     pub area_code: String,
     pub password: String,
     pub proxy: String,
+    pub concurrent_permits: u32,
 }
 
 // ── 脱敏 ─────────────────────────────────────────────────────────────────
@@ -129,6 +130,7 @@ fn mask_config(config: &Config) -> AdminConfigResponse {
                     area_code: a.area_code.clone(),
                     password: a.password.clone(),
                     proxy: a.proxy.clone(),
+                    concurrent_permits: a.concurrent_permits,
                 })
                 .collect(),
             api_base: config.ds_core.api_base.clone(),
@@ -233,10 +235,13 @@ pub(crate) async fn admin_login(
 pub(crate) async fn admin_status(State(state): State<AppState>) -> Response {
     let statuses = state.adapter.account_statuses();
     let total = statuses.len();
-    let busy = statuses.iter().filter(|a| a.state == "busy").count();
-    let idle = statuses.iter().filter(|a| a.state == "idle").count();
     let error = statuses.iter().filter(|a| a.state == "error").count();
     let invalid = statuses.iter().filter(|a| a.state == "invalid").count();
+    let idle = statuses
+        .iter()
+        .filter(|a| a.state == "idle" && a.used_permits < a.concurrent_permits)
+        .count();
+    let busy = total - idle - error - invalid;
 
     let resp = AdminStatusResponse {
         accounts: statuses,
@@ -441,6 +446,7 @@ pub(crate) async fn admin_import_accounts(
                                 area_code: String::new(),
                                 password: password.to_string(),
                                 proxy: String::new(),
+                                concurrent_permits: 1,
                             })
                         } else {
                             Some(crate::config::Account {
@@ -449,6 +455,7 @@ pub(crate) async fn admin_import_accounts(
                                 area_code: "+86".to_string(),
                                 password: password.to_string(),
                                 proxy: String::new(),
+                                concurrent_permits: 1,
                             })
                         }
                     } else {
@@ -463,6 +470,7 @@ pub(crate) async fn admin_import_accounts(
                             area_code: parts[2].trim().to_string(),
                             password: parts[3].trim().to_string(),
                             proxy: parts.get(4).map_or(String::new(), |s| s.trim().to_string()),
+                            concurrent_permits: 1,
                         })
                     } else {
                         None

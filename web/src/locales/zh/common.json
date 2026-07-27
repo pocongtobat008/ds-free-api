@@ -87,6 +87,7 @@
       "areaCode": "区号",
       "password": "密码",
       "proxy": "代理 (SOCKS5)",
+      "concurrent": "并发",
       "add": "添加账号"
     },
     "apiKeys": {

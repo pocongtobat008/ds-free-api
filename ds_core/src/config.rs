@@ -16,6 +16,7 @@ pub struct DsCoreConfig {
     pub input_character_limits: Vec<u32>,
     pub default_proxies: Vec<String>,
     pub min_request_interval_ms: u64,
+    pub concurrent_requests: u32,
 }
 
 /// 单个账号配置
@@ -26,4 +27,5 @@ pub struct AccountConfig {
     pub area_code: String,
     pub password: String,
     pub proxy_url: Option<String>,
+    pub concurrent_permits: u32,
 }

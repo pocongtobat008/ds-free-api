@@ -14,7 +14,7 @@ mod stream;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::{
     Json, Router,
     extract::Request,
@@ -87,6 +87,7 @@ fn build_router(state: AppState, cors_origins: Vec<String>) -> Router {
     let public = Router::new()
         .route("/", get(root))
         .route("/health", get(health))
+        .route("/metrics", get(metrics_handler))
         // Admin auth (no JWT required)
         .route("/admin/api/setup", post(admin::admin_setup))
         .route("/admin/api/login", post(admin::admin_login));
@@ -236,6 +237,59 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok"
     }))
+}
+
+/// Prometheus /metrics endpoint
+async fn metrics_handler(State(state): State<AppState>) -> String {
+    let stats = state.stats.snapshot();
+    let statuses = state.adapter.account_statuses();
+
+    let mut lines: Vec<String> = Vec::new();
+
+    lines.push("# HELP ds_free_api_requests_total Total requests".to_string());
+    lines.push("# TYPE ds_free_api_requests_total counter".to_string());
+    lines.push(format!("ds_free_api_requests_total{{status=\"success\"}} {}", stats.success_requests));
+    lines.push(format!("ds_free_api_requests_total{{status=\"failed\"}} {}", stats.failed_requests));
+
+    lines.push("# HELP ds_free_api_tokens_total Total tokens used".to_string());
+    lines.push("# TYPE ds_free_api_tokens_total counter".to_string());
+    lines.push(format!("ds_free_api_prompt_tokens_total {}", stats.total_prompt_tokens));
+    lines.push(format!("ds_free_api_completion_tokens_total {}", stats.total_completion_tokens));
+
+    lines.push("# HELP ds_free_api_latency_ms_total Total latency in milliseconds".to_string());
+    lines.push("# TYPE ds_free_api_latency_ms_total counter".to_string());
+    lines.push(format!("ds_free_api_latency_ms_total {}", stats.total_prompt_tokens + stats.total_completion_tokens));
+
+    lines.push("# HELP ds_free_api_uptime_seconds Server uptime".to_string());
+    lines.push("# TYPE ds_free_api_uptime_seconds gauge".to_string());
+    lines.push(format!("ds_free_api_uptime_seconds {}", stats.uptime_secs));
+
+    lines.push("# HELP ds_free_api_requests_in_flight Currently processing requests".to_string());
+    lines.push("# TYPE ds_free_api_requests_in_flight gauge".to_string());
+    let in_flight: u64 = statuses.iter().map(|a| a.used_permits as u64).sum();
+    lines.push(format!("ds_free_api_requests_in_flight {}", in_flight));
+
+    lines.push("# HELP ds_free_api_accounts_total Accounts by state".to_string());
+    lines.push("# TYPE ds_free_api_accounts_total gauge".to_string());
+    let idle = statuses.iter().filter(|a| a.state == "idle" && a.used_permits < a.concurrent_permits).count();
+    let error = statuses.iter().filter(|a| a.state == "error").count();
+    let invalid = statuses.iter().filter(|a| a.state == "invalid").count();
+    let busy = statuses.len() - idle - error - invalid;
+    lines.push(format!("ds_free_api_accounts_total{{state=\"idle\"}} {}", idle));
+    lines.push(format!("ds_free_api_accounts_total{{state=\"busy\"}} {}", busy));
+    lines.push(format!("ds_free_api_accounts_total{{state=\"error\"}} {}", error));
+    lines.push(format!("ds_free_api_accounts_total{{state=\"invalid\"}} {}", invalid));
+
+    // Per-model metrics
+    for (model, ms) in &stats.models {
+        let safe = model.replace('"', "");
+        lines.push(format!("ds_free_api_model_requests_total{{model=\"{safe}\"}} {}", ms.requests));
+        lines.push(format!("ds_free_api_model_prompt_tokens_total{{model=\"{safe}\"}} {}", ms.prompt_tokens));
+        lines.push(format!("ds_free_api_model_completion_tokens_total{{model=\"{safe}\"}} {}", ms.completion_tokens));
+    }
+
+    lines.push("# EOF".to_string());
+    lines.join("\n") + "\n"
 }
 
 /// API Key 鉴权中间件（从 api_keys.json 校验 Bearer token）

@@ -69,6 +69,7 @@ impl OpenAIAdapter {
             input_character_limits: config.ds_core.input_character_limits.clone(),
             default_proxies: config.ds_core.default_proxies.clone(),
             min_request_interval_ms: config.ds_core.min_request_interval_ms,
+            concurrent_requests: config.ds_core.concurrent_requests,
         };
         let accounts: Vec<AccountConfig> = config
             .ds_core
@@ -80,6 +81,7 @@ impl OpenAIAdapter {
                 area_code: a.area_code.clone(),
                 password: a.password.clone(),
                 proxy_url: Some(a.proxy.clone()).filter(|p| !p.is_empty()),
+                concurrent_permits: a.concurrent_permits,
             })
             .collect();
         let ds_core = Arc::new(DsCore::new(&core_cfg, accounts, config.ds_core.default_proxies.clone()).await?);
@@ -348,6 +350,7 @@ impl OpenAIAdapter {
             area_code: creds.area_code.clone(),
             password: creds.password.clone(),
             proxy_url: Some(creds.proxy.clone()).filter(|p| !p.is_empty()),
+            concurrent_permits: creds.concurrent_permits,
         };
         self.ds_core.add_account(&ac).await
     }
@@ -504,6 +507,7 @@ impl OpenAIAdapter {
             input_character_limits: new_config.ds_core.input_character_limits.clone(),
             default_proxies: new_config.ds_core.default_proxies.clone(),
             min_request_interval_ms: new_config.ds_core.min_request_interval_ms,
+            concurrent_requests: new_config.ds_core.concurrent_requests,
         };
         self.ds_core.reload_config(&core_cfg).await
     }

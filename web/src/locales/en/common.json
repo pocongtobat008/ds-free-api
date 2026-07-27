@@ -87,6 +87,7 @@
       "areaCode": "Area Code",
       "password": "Password",
       "proxy": "Proxy (SOCKS5)",
+      "concurrent": "Concurrent",
       "add": "Add Account"
     },
     "apiKeys": {

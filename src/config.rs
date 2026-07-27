@@ -72,6 +72,9 @@ pub struct DsCoreSection {
     /// 同一账号两次请求之间的最小间隔（毫秒），用于避免触发 DeepSeek 限流
     #[serde(default = "default_min_request_interval_ms")]
     pub min_request_interval_ms: u64,
+    /// 全局最大并发请求数（跨越所有账号），1 = 严格顺序
+    #[serde(default = "default_concurrent_requests")]
+    pub concurrent_requests: u32,
 }
 
 impl DsCoreSection {
@@ -133,6 +136,13 @@ pub struct Account {
     /// 代理 URL（可选，SOCKS5），如 socks5://user:pass@host:1080
     #[serde(default)]
     pub proxy: String,
+    /// 并发许可数（该账号同时可处理的最大请求数，默认 1）
+    #[serde(default = "default_concurrent_permits")]
+    pub concurrent_permits: u32,
+}
+
+fn default_concurrent_permits() -> u32 {
+    1
 }
 
 /// 代理配置
@@ -218,6 +228,10 @@ fn default_client_version() -> String {
 
 fn default_min_request_interval_ms() -> u64 {
     3000
+}
+
+fn default_concurrent_requests() -> u32 {
+    1
 }
 
 fn default_client_platform() -> String {
@@ -407,6 +421,7 @@ impl Default for DsCoreSection {
             tool_call: ToolCallTagConfig::default(),
             default_proxies: Vec::new(),
             min_request_interval_ms: default_min_request_interval_ms(),
+            concurrent_requests: default_concurrent_requests(),
         }
     }
 }

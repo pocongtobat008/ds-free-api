@@ -3,7 +3,7 @@
 //! 1 account = 1 session = 1 concurrency。多并发需横向扩展账号数。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU8, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use dashmap::DashMap;
@@ -57,6 +57,10 @@ pub struct AccountStatus {
     pub error_count: u8,
     /// 代理 URL（如果有）
     pub proxy: String,
+    /// 当前正在使用的许可数
+    pub used_permits: u32,
+    /// 最大许可数（并发请求上限）
+    pub concurrent_permits: u32,
 }
 
 pub struct Account {
@@ -71,6 +75,10 @@ pub struct Account {
     /// 原始凭据（用于重新登录）
     creds: AccountConfig,
     pub proxy_url: Option<String>,
+    /// 当前正在使用的许可数
+    used_permits: AtomicU32,
+    /// 最大许可数（并发请求上限）
+    concurrent_permits: u32,
 }
 
 /// 连续登录失败上限，达到后标记为 Invalid
@@ -99,6 +107,7 @@ impl Account {
 
     pub fn is_available(&self) -> bool {
         self.state() == AccountState::Idle
+            && self.used_permits.load(Ordering::Relaxed) < self.concurrent_permits
     }
 
     /// 创建一个 Invalid 状态的账号（初始化失败时使用，仍加入池以便前台展示）
@@ -112,6 +121,8 @@ impl Account {
             error_count: AtomicU8::new(MAX_ERROR_COUNT),
             creds: creds.clone(),
             proxy_url: creds.proxy_url,
+            used_permits: AtomicU32::new(0),
+            concurrent_permits: creds.concurrent_permits.max(1),
         }
     }
 }
@@ -119,6 +130,8 @@ impl Account {
 /// 持有期间账号标记为 busy，Drop 时自动释放
 pub struct AccountGuard {
     account: Arc<Account>,
+    /// 全局并发许可（释放时归还）
+    global_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl AccountGuard {
@@ -129,21 +142,17 @@ impl AccountGuard {
 
 impl Drop for AccountGuard {
     fn drop(&mut self) {
-        // 只有 Busy 状态才释放回 Idle（避免覆盖 Error/Invalid）
-        self.account
-            .state
-            .compare_exchange(
-                AccountState::Busy as u8,
-                AccountState::Idle as u8,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            )
-            .ok();
-        let d = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default();
-        let now_ms = (d.as_secs() * 1000 + u64::from(d.subsec_millis())) as i64;
-        self.account.last_released.store(now_ms, Ordering::Relaxed);
+        // Release one permit
+        let prev = self.account.used_permits.fetch_sub(1, Ordering::Release);
+        // Update last_released only when all permits are released
+        if prev == 1 {
+
+            let d = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default();
+            let now_ms = (d.as_secs() * 1000 + u64::from(d.subsec_millis())) as i64;
+            self.account.last_released.store(now_ms, Ordering::Relaxed);
+        }
     }
 }
 
@@ -158,6 +167,10 @@ pub struct AccountPool {
     proxy_pool_index: AtomicU64,
     /// Minimum interval (ms) between requests from the same account
     min_request_interval_ms: AtomicU64,
+    /// Global max concurrent requests across all accounts
+    concurrent_requests: AtomicU32,
+    /// Global semaphore limiting total concurrent requests
+    global_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -192,7 +205,8 @@ pub enum PoolError {
 }
 
 impl AccountPool {
-    pub fn new(min_request_interval_ms: u64) -> Self {
+    pub fn new(min_request_interval_ms: u64, concurrent_requests: u32) -> Self {
+        let concurrent_requests = concurrent_requests.max(1);
         Self {
             accounts: DashMap::new(),
             account_clients: DashMap::new(),
@@ -200,6 +214,26 @@ impl AccountPool {
             solver: RwLock::new(None),
             proxy_pool_index: AtomicU64::new(0),
             min_request_interval_ms: AtomicU64::new(min_request_interval_ms),
+            concurrent_requests: AtomicU32::new(concurrent_requests),
+            global_semaphore: Arc::new(tokio::sync::Semaphore::new(concurrent_requests as usize)),
+        }
+    }
+
+    pub fn set_min_request_interval(&self, ms: u64) {
+        self.min_request_interval_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub fn set_concurrent_requests(&self, n: u32) {
+        let n = n.max(1);
+        self.concurrent_requests.store(n, Ordering::Relaxed);
+        let current = self.global_semaphore.available_permits();
+        let target = n as usize;
+        if target > current {
+            self.global_semaphore.add_permits(target - current);
+        } else if target < current {
+            for _ in 0..(current - target) {
+                let _ = Arc::clone(&self.global_semaphore).try_acquire_owned();
+            }
         }
     }
 
@@ -386,10 +420,17 @@ impl AccountPool {
     ///
     /// 遍历所有账号，选冷却已过且空闲时间最长的那个，最大化每次使用间隔。
     /// DashMap 无锁读，不阻塞并发请求。
+    /// 获取空闲最久的可用账号（不等待，立即返回）
+    ///
+    /// 先获取全局并发许可，再选最长 idle 且冷却过的账号。
+    /// DashMap 无锁读，不阻塞并发请求。
     pub fn get_account(&self) -> Option<AccountGuard> {
         if self.accounts.is_empty() {
             return None;
         }
+
+        // Acquire global concurrency permit (non-blocking)
+        let permit = Arc::clone(&self.global_semaphore).try_acquire_owned().ok()?;
 
         let d = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -418,16 +459,12 @@ impl AccountPool {
         }
 
         let account = best?;
-        account
-            .state
-            .compare_exchange(
-                AccountState::Idle as u8,
-                AccountState::Busy as u8,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            )
-            .ok()?;
-        Some(AccountGuard { account })
+        // Acquire a per-account permit atomically
+        account.used_permits.fetch_add(1, Ordering::Acquire);
+        Some(AccountGuard {
+            account,
+            global_permit: Some(permit),
+        })
     }
 
     /// 获取所有账号的详细状态
@@ -443,6 +480,8 @@ impl AccountPool {
                     last_released_ms: a.last_released.load(Ordering::Relaxed),
                     error_count: a.error_count.load(Ordering::Relaxed),
                     proxy: a.proxy_url.clone().unwrap_or_default(),
+                    used_permits: a.used_permits.load(Ordering::Relaxed),
+                    concurrent_permits: a.concurrent_permits,
                 }
             })
             .collect()
@@ -452,10 +491,6 @@ impl AccountPool {
     pub async fn shutdown(&self, _client: &DsClient) {}
 
     /// 存储 client 和 solver 供恢复任务使用
-    pub fn set_min_request_interval(&self, ms: u64) {
-        self.min_request_interval_ms.store(ms, Ordering::Relaxed);
-    }
-
     pub async fn set_client_solver(&self, client: DsClient, solver: PowSolver) {
         *self.client.write().await = Some(client);
         *self.solver.write().await = Some(solver);
@@ -472,16 +507,10 @@ impl AccountPool {
     pub fn mark_error(&self, email_or_mobile: &str) {
         if let Some(entry) = self.accounts.get(email_or_mobile) {
             let account = entry.value();
-            // 只从 Busy 转到 Error（避免覆盖 Invalid）
-            account
-                .state
-                .compare_exchange(
-                    AccountState::Busy as u8,
-                    AccountState::Error as u8,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                )
-                .ok();
+            // Jangan timpa Invalid
+            if account.state() != AccountState::Invalid {
+                account.state.store(AccountState::Error as u8, Ordering::Relaxed);
+            }
             warn!(target: "ds_core::accounts", "Account {} marked as Error", account.display_id());
         }
     }
@@ -650,6 +679,8 @@ async fn try_init_account(
         error_count: AtomicU8::new(0),
         creds: creds.clone(),
         proxy_url: creds.proxy_url.clone(),
+        used_permits: AtomicU32::new(0),
+        concurrent_permits: creds.concurrent_permits.max(1),
     })
 }
 

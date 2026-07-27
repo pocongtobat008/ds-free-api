@@ -1,11 +1,11 @@
-//! 运行日志 —— 自定义 log::Log 实现，三路输出 + 文件轮转
+//! 运行日志 —— 自定义 log::Log 实现，三路输出 + 文件轮转 + gzip 压缩
 //!
 //! 三路：stderr（终端可见）+ 内存环形缓冲区（API 可查）+ 文件（持久化）
-//! 文件轮转：单文件 10MB，保留 3 个历史文件，总上限 ~40MB
+//! 轮转：单文件 10MB 或每日 0 点触发，历史文件 gzip 压缩，保留 7 天
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{IsTerminal, Write};
+use std::io::{BufReader, IsTerminal, Read, Write};
 use std::sync::Arc;
 
 use chrono::Local;
@@ -16,8 +16,10 @@ use tokio::sync::Mutex;
 const BUFFER_CAPACITY: usize = 2000;
 /// 单个日志文件最大字节数（10MB）
 const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
-/// 保留的历史日志文件数
-const MAX_HISTORY_FILES: usize = 3;
+/// 保留的已压缩历史文件最大天数
+const MAX_LOG_DAYS: i64 = 7;
+/// 上次轮转日期（YYYYMMDD）
+static LAST_ROTATION_DATE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// 单条运行日志
 #[derive(Serialize, Clone, Debug)]
@@ -40,6 +42,8 @@ pub struct DualLogger {
     max_level: log::LevelFilter,
     /// 是否启用彩色输出
     use_color: bool,
+    /// 当前日志文件的日期标记（YYYYMMDD）
+    current_date: std::sync::atomic::AtomicI64,
 }
 
 impl std::fmt::Debug for DualLogger {
@@ -63,37 +67,61 @@ impl DualLogger {
             .open(log_path)
             .expect("无法打开日志文件");
 
+        let today = Local::now().format("%Y%m%d").to_string().parse::<i64>().unwrap_or(0);
         Self {
             buffer: Mutex::new(VecDeque::with_capacity(BUFFER_CAPACITY)),
             file: std::sync::Mutex::new(file),
             log_path: log_path.to_string(),
             max_level,
             use_color: std::io::stderr().is_terminal(),
+            current_date: std::sync::atomic::AtomicI64::new(today),
+        }
+    }
+
+    /// Gzip compress a file at `src` path, then remove the original.
+    fn gzip_file(src: &str) {
+        let dst = format!("{}.gz", src);
+        let Ok(infile) = File::open(src) else { return };
+        let Ok(outfile) = File::create(&dst) else { return };
+        let mut reader = BufReader::new(infile);
+        let mut encoder = flate2::write::GzEncoder::new(outfile, flate2::Compression::default());
+        let mut buf = Vec::with_capacity(64 * 1024);
+        if reader.read_to_end(&mut buf).is_ok() {
+            let _ = encoder.write_all(&buf);
+            let _ = encoder.finish();
+            let _ = fs::remove_file(src);
         }
     }
 
     fn rotate_if_needed(&self) {
+        let today = Local::now().format("%Y%m%d").to_string().parse::<i64>().unwrap_or(0);
+        let last_date = self.current_date.load(std::sync::atomic::Ordering::Relaxed);
         let size = self
             .file
             .lock()
             .ok()
             .and_then(|f| f.metadata().ok().map(|m| m.len()))
             .unwrap_or(0);
-        if size < MAX_FILE_SIZE {
+        let should_rotate = size >= MAX_FILE_SIZE || (today > last_date && last_date > 0);
+
+        if !should_rotate {
+            // Update stored date if it changed (first log of new day)
+            if today > last_date {
+                self.current_date.store(today, std::sync::atomic::Ordering::Relaxed);
+            }
             return;
         }
 
-        for i in (1..=MAX_HISTORY_FILES).rev() {
-            let old = format!("{}.{}", self.log_path, i);
-            if i == MAX_HISTORY_FILES {
-                let _ = fs::remove_file(&old);
-            } else {
-                let new = format!("{}.{}", self.log_path, i + 1);
-                let _ = fs::rename(&old, &new);
-            }
-        }
-        let _ = fs::rename(&self.log_path, format!("{}.1", self.log_path));
+        // Rotate: rename current log → runtime.log.YYYYMMDD
+        let date_label = if size >= MAX_FILE_SIZE {
+            Local::now().format("%Y%m%d_%H%M%S").to_string()
+        } else {
+            last_date.to_string()
+        };
+        let archive = format!("{}.{}", self.log_path, date_label);
+        let _ = fs::rename(&self.log_path, &archive);
 
+        // Open new log file
         if let Ok(new_file) = OpenOptions::new()
             .create(true)
             .append(true)
@@ -101,6 +129,40 @@ impl DualLogger {
             && let Ok(mut file_guard) = self.file.lock()
         {
             *file_guard = new_file;
+        }
+
+        // Gzip the old file in background
+        let old = archive.clone();
+        std::thread::spawn(move || {
+            Self::gzip_file(&old);
+        });
+
+        self.current_date.store(today, std::sync::atomic::Ordering::Relaxed);
+
+        // Clean up old compressed logs older than MAX_LOG_DAYS
+        let cutoff = today - MAX_LOG_DAYS;
+        if let Some(parent) = std::path::Path::new(&self.log_path).parent() {
+            if let Ok(entries) = fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with("runtime.log.") && name.ends_with(".gz") {
+                            // Extract date from filename: runtime.log.YYYYMMDD.gz or runtime.log.YYYYMMDD_HHMMSS.gz
+                            let date_part = name
+                                .trim_start_matches("runtime.log.")
+                                .trim_end_matches(".gz")
+                                .split('_')
+                                .next()
+                                .unwrap_or("");
+                            if let Ok(file_date) = date_part.parse::<i64>() {
+                                if file_date < cutoff && file_date > 0 {
+                                    let _ = fs::remove_file(&path);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -145,6 +207,9 @@ impl log::Log for DualLogger {
         let level = record.level().as_str().to_string();
         let target = record.target().to_string();
         let message = format!("{}", record.args());
+
+        // Check rotation before writing
+        self.rotate_if_needed();
 
         // 1. 写 stderr（终端输出，彩色级别）
         if self.use_color {

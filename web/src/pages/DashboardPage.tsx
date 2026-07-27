@@ -244,7 +244,10 @@ export function DashboardPage() {
               return (
                 <Badge key={a.email || a.mobile} variant={variant} className={`${className} max-w-full`}>
                   <span className="truncate">{a.email || a.mobile}</span>
-                  {a.proxy && <span className="ml-1 opacity-60 font-mono text-[10px] shrink-0 truncate max-w-[80px]">({a.proxy})</span>}
+                  <span className="ml-1 text-[10px] opacity-70 shrink-0">
+                    {a.used_permits}/{a.concurrent_permits}
+                  </span>
+                  {a.proxy && <span className="ml-1 opacity-60 font-mono text-[10px] shrink-0 truncate max-w-[60px]">({a.proxy})</span>}
                 </Badge>
               );
             })}

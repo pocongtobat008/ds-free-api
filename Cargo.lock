@@ -843,6 +843,7 @@ dependencies = [
  "dashmap",
  "ds_core",
  "env_logger",
+ "flate2",
  "futures",
  "hmac",
  "log",
