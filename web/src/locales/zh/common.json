@@ -72,13 +72,21 @@
       "deepseek": "DeepSeek",
       "models": "模型类型",
       "toolCallTags": "工具调用标签",
-      "proxy": "代理"
+      "proxy": "代理",
+      "proxyPool": "代理池",
+      "accountImport": "导入账号"
+    },
+    "accountImport": {
+      "description": "批量导入多个账号。支持以下格式：\n- email|password（每行一个）\n- mobile|password（每行一个）\n- email|mobile|area_code|password|proxy（每行一个）\n- JSON 数组格式的账号对象",
+      "placeholder": "email1@example.com|password1\n13800138000|password2\nemail3@test.com|13800138001|+86|password3",
+      "import": "导入"
     },
     "accounts": {
       "email": "邮箱",
       "mobile": "手机",
       "areaCode": "区号",
       "password": "密码",
+      "proxy": "代理 (SOCKS5)",
       "add": "添加账号"
     },
     "apiKeys": {

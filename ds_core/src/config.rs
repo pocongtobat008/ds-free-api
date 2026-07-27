@@ -14,6 +14,7 @@ pub struct DsCoreConfig {
     pub proxy_url: Option<String>,
     pub model_types: Vec<String>,
     pub input_character_limits: Vec<u32>,
+    pub default_proxies: Vec<String>,
 }
 
 /// 单个账号配置
@@ -23,4 +24,5 @@ pub struct AccountConfig {
     pub mobile: String,
     pub area_code: String,
     pub password: String,
+    pub proxy_url: Option<String>,
 }

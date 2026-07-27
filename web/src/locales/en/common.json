@@ -72,13 +72,21 @@
       "deepseek": "DeepSeek",
       "models": "Model Types",
       "toolCallTags": "Tool Call Tags",
-      "proxy": "Proxy"
+      "proxy": "Proxy",
+      "proxyPool": "Proxy Pool",
+      "accountImport": "Import Accounts"
+    },
+    "accountImport": {
+      "description": "Import multiple accounts at once. Supported formats:\n- email|password (one per line)\n- mobile|password (one per line)\n- email|mobile|area_code|password|proxy (one per line)\n- JSON array of account objects",
+      "placeholder": "email1@example.com|password1\n13800138000|password2\nemail3@test.com|13800138001|+86|password3",
+      "import": "Import"
     },
     "accounts": {
       "email": "Email",
       "mobile": "Mobile",
       "areaCode": "Area Code",
       "password": "Password",
+      "proxy": "Proxy (SOCKS5)",
       "add": "Add Account"
     },
     "apiKeys": {

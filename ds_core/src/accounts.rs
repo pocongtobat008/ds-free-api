@@ -23,6 +23,7 @@ pub struct Accounts {
     pool: Arc<AccountPool>,
     client: RwLock<DsClient>,
     solver: RwLock<PowSolver>,
+    default_proxies: Arc<RwLock<Vec<String>>>,
 }
 
 impl Accounts {
@@ -32,6 +33,7 @@ impl Accounts {
     pub async fn new(
         config: &DsCoreConfig,
         account_creds: Vec<AccountConfig>,
+        default_proxies: Vec<String>,
     ) -> Result<Arc<Self>, CoreError> {
         let client = DsClient::new(
             config.api_base.clone(),
@@ -47,6 +49,27 @@ impl Accounts {
         let solver = PowSolver::new(&wasm_bytes)?;
 
         let pool = AccountPool::new();
+        pool.set_proxy_pool(&default_proxies);
+
+        // Auto-assign proxy from pool to accounts that don't have one
+        log::info!(target: "ds_core::accounts", "default_proxies count = {}", default_proxies.len());
+        let account_creds: Vec<AccountConfig> = {
+            let mut idx = 0u64;
+            account_creds.into_iter().map(|mut c| {
+                if c.proxy_url.as_deref().unwrap_or("").is_empty() && !default_proxies.is_empty() {
+                    let raw = &default_proxies[(idx as usize) % default_proxies.len()];
+                    idx += 1;
+                    let parts: Vec<&str> = raw.split(':').collect();
+                    if parts.len() == 4 {
+                        let proxy_url = format!("socks5://{}:{}@{}:{}", parts[2], parts[3], parts[0], parts[1]);
+                        log::info!(target: "ds_core::accounts", "Assigned proxy to {}: {}", c.email, proxy_url);
+                        c.proxy_url = Some(proxy_url);
+                    }
+                }
+                c
+            }).collect()
+        };
+
         pool.init(account_creds, &client, &solver)
             .await
             .map_err(|e| match e {
@@ -69,6 +92,7 @@ impl Accounts {
             pool,
             client: RwLock::new(client),
             solver: RwLock::new(solver),
+            default_proxies: Arc::new(RwLock::new(default_proxies)),
         }))
     }
 
@@ -89,29 +113,29 @@ impl Accounts {
         self.pool.mark_error(email_or_mobile);
     }
 
-    /// 获取 HTTP 客户端（供 GuardedStream 构造使用）
-    pub async fn client_clone(&self) -> DsClient {
+    async fn shared_client(&self) -> DsClient {
         self.client.read().await.clone()
     }
 
+    pub async fn client_for(&self, display_id: &str) -> DsClient {
+        self.pool.get_client_for_account(display_id).await
+    }
+
+    async fn resolve_client(&self, account_id: Option<&str>) -> DsClient {
+        match account_id {
+            Some(id) => self.client_for(id).await,
+            None => self.shared_client().await,
+        }
+    }
+
     /// 创建 session
-    pub async fn create_session(&self, token: &str) -> Result<String, CoreError> {
-        self.client
-            .read()
-            .await
-            .create_session(token)
-            .await
-            .map_err(Into::into)
+    pub async fn create_session(&self, token: &str, account_id: Option<&str>) -> Result<String, CoreError> {
+        self.resolve_client(account_id).await.create_session(token).await.map_err(Into::into)
     }
 
     /// 删除 session
-    pub async fn delete_session(&self, token: &str, session_id: &str) -> Result<(), CoreError> {
-        self.client
-            .read()
-            .await
-            .delete_session(token, session_id)
-            .await
-            .map_err(Into::into)
+    pub async fn delete_session(&self, token: &str, session_id: &str, account_id: Option<&str>) -> Result<(), CoreError> {
+        self.resolve_client(account_id).await.delete_session(token, session_id).await.map_err(Into::into)
     }
 
     /// 发起 completion（返回原始 SSE 字节流）
@@ -120,16 +144,12 @@ impl Accounts {
         token: &str,
         pow_header: &str,
         payload: &CompletionPayload,
+        account_id: Option<&str>,
     ) -> Result<
         std::pin::Pin<Box<dyn futures::Stream<Item = Result<bytes::Bytes, ClientError>> + Send>>,
         CoreError,
     > {
-        self.client
-            .read()
-            .await
-            .completion(token, pow_header, payload)
-            .await
-            .map_err(Into::into)
+        self.resolve_client(account_id).await.completion(token, pow_header, payload).await.map_err(Into::into)
     }
 
     /// 取消流式输出
@@ -137,13 +157,9 @@ impl Accounts {
         &self,
         token: &str,
         payload: &StopStreamPayload,
+        account_id: Option<&str>,
     ) -> Result<(), CoreError> {
-        self.client
-            .read()
-            .await
-            .stop_stream(token, payload)
-            .await
-            .map_err(Into::into)
+        self.resolve_client(account_id).await.stop_stream(token, payload).await.map_err(Into::into)
     }
 
     /// 上传文件（含 PoW 计算与轮询）
@@ -154,27 +170,23 @@ impl Accounts {
         content_type: &str,
         content: &[u8],
         request_id: &str,
+        account_id: Option<&str>,
     ) -> Result<String, CoreError> {
         const UPLOAD_POLL_INTERVAL_MS: u64 = 2000;
         const UPLOAD_POLL_MAX_RETRIES: usize = 30;
 
         let pow_header = self
-            .compute_pow_for_target(token, "/api/v0/file/upload_file")
+            .compute_pow_for_target(token, "/api/v0/file/upload_file", account_id)
             .await?;
 
-        let upload_data = self
-            .client
-            .read()
-            .await
+        let client = self.resolve_client(account_id).await;
+        let upload_data = client
             .upload_file(token, &pow_header, filename, content_type, content.to_vec())
             .await?;
         let file_id = upload_data.id;
 
         for _ in 0..UPLOAD_POLL_MAX_RETRIES {
-            let fetch_data = self
-                .client
-                .read()
-                .await
+            let fetch_data = client
                 .fetch_files(token, std::slice::from_ref(&file_id))
                 .await?;
             if let Some(file) = fetch_data.files.first() {
@@ -206,11 +218,10 @@ impl Accounts {
         &self,
         token: &str,
         target_path: &str,
+        account_id: Option<&str>,
     ) -> Result<String, CoreError> {
-        let challenge_data = self
-            .client
-            .read()
-            .await
+        let client = self.resolve_client(account_id).await;
+        let challenge_data = client
             .create_pow_challenge(token, target_path)
             .await?;
         let result = self
@@ -234,7 +245,17 @@ impl Accounts {
     pub async fn add_account(&self, creds: &AccountConfig) -> Result<String, PoolError> {
         let client = self.client.read().await;
         let solver = self.solver.read().await;
-        self.pool.add_account(creds, &client, &solver).await
+        let proxies = self.default_proxies.read().await;
+        self.pool.add_account(creds, &client, &solver, &proxies).await
+    }
+
+    pub async fn set_default_proxies(&self, proxies: Vec<String>) {
+        *self.default_proxies.write().await = proxies.clone();
+        self.pool.set_proxy_pool(&proxies);
+    }
+
+    pub fn get_default_proxies(&self) -> Vec<String> {
+        self.default_proxies.blocking_read().clone()
     }
 
     pub async fn remove_account(&self, email_or_mobile: &str) -> Result<String, PoolError> {

@@ -68,6 +68,7 @@ pub struct DsCoreView {
     pub input_character_limits: Vec<u32>,
     pub model_aliases: Vec<String>,
     pub tool_call: ToolCallTagConfigView,
+    pub default_proxies: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +106,7 @@ pub struct AccountView {
     pub mobile: String,
     pub area_code: String,
     pub password: String,
+    pub proxy: String,
 }
 
 // ── 脱敏 ─────────────────────────────────────────────────────────────────
@@ -126,6 +128,7 @@ fn mask_config(config: &Config) -> AdminConfigResponse {
                     mobile: a.mobile.clone(),
                     area_code: a.area_code.clone(),
                     password: a.password.clone(),
+                    proxy: a.proxy.clone(),
                 })
                 .collect(),
             api_base: config.ds_core.api_base.clone(),
@@ -143,6 +146,7 @@ fn mask_config(config: &Config) -> AdminConfigResponse {
                 extra_starts: config.ds_core.tool_call.extra_starts.clone(),
                 extra_ends: config.ds_core.tool_call.extra_ends.clone(),
             },
+            default_proxies: config.ds_core.default_proxies.clone(),
         },
         proxy: ProxyConfigView {
             url: config.proxy.url.clone(),
@@ -160,6 +164,16 @@ fn mask_config(config: &Config) -> AdminConfigResponse {
             })
             .collect(),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ProxyPoolResponse {
+    pub proxies: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ProxyPoolRequest {
+    proxies: Vec<String>,
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────
@@ -335,6 +349,11 @@ pub(crate) async fn admin_put_config(
         .adapter
         .sync_accounts(&new_config.ds_core.accounts)
         .await;
+    // Sync default proxy pool
+    state
+        .adapter
+        .set_default_proxies(new_config.ds_core.default_proxies.clone())
+        .await;
     json_response(&serde_json::json!({"ok": true}))
 }
 
@@ -378,6 +397,143 @@ pub(crate) async fn admin_runtime_logs(Query(query): Query<RuntimeLogsQuery>) ->
         "limit": query.limit,
         "logs": logs,
     }))
+}
+
+/// POST /admin/api/accounts/import — 批量导入账号
+#[derive(Deserialize)]
+struct ImportRequest {
+    accounts: String,
+}
+
+#[derive(Serialize)]
+struct ImportResponse {
+    added: usize,
+    errors: Vec<String>,
+}
+
+pub(crate) async fn admin_import_accounts(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: ImportRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &format!("请求格式错误: {}", e)),
+    };
+
+    // Try parsing as JSON array first
+    let account_list: Vec<crate::config::Account> = if let Ok(list) = serde_json::from_str::<Vec<crate::config::Account>>(&req.accounts) {
+        list
+    } else {
+        // Fallback: parse line-by-line: email|password or mobile|password or email|mobile|area_code|password|proxy
+        req.accounts
+            .lines()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| {
+                let parts: Vec<&str> = line.splitn(2, '|').collect();
+                if parts.len() == 2 {
+                    let (email_or_mobile, password) = (parts[0].trim(), parts[1].trim());
+                    if !email_or_mobile.is_empty() && !password.is_empty() {
+                        if email_or_mobile.contains('@') {
+                            Some(crate::config::Account {
+                                email: email_or_mobile.to_string(),
+                                mobile: String::new(),
+                                area_code: String::new(),
+                                password: password.to_string(),
+                                proxy: String::new(),
+                            })
+                        } else {
+                            Some(crate::config::Account {
+                                email: String::new(),
+                                mobile: email_or_mobile.to_string(),
+                                area_code: "+86".to_string(),
+                                password: password.to_string(),
+                                proxy: String::new(),
+                            })
+                        }
+                    } else {
+                        None
+                    }
+                } else if parts.len() == 1 && !parts[0].trim().is_empty() {
+                    let parts: Vec<&str> = line.splitn(5, '|').collect();
+                    if parts.len() >= 4 {
+                        Some(crate::config::Account {
+                            email: parts[0].trim().to_string(),
+                            mobile: parts[1].trim().to_string(),
+                            area_code: parts[2].trim().to_string(),
+                            password: parts[3].trim().to_string(),
+                            proxy: parts.get(4).map_or(String::new(), |s| s.trim().to_string()),
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let mut added = 0usize;
+    let mut errors = Vec::new();
+
+    if account_list.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "未解析到任何有效账号");
+    }
+
+    for acct in &account_list {
+        match state.adapter.add_account(acct).await {
+            Ok(_) => added += 1,
+            Err(e) => errors.push(format!("{}: {}", acct.email, e)),
+        }
+    }
+
+    // Update config file with new accounts
+    if added > 0 {
+        let mut config = state.config.write().await;
+        for acct in &account_list {
+            if !config.ds_core.accounts.iter().any(|a| a.email == acct.email && a.mobile == acct.mobile) {
+                config.ds_core.accounts.push(acct.clone());
+            }
+        }
+        if let Err(e) = config.save(&state.config_path) {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("保存失败: {}", e));
+        }
+    }
+
+    json_response(&ImportResponse { added, errors })
+}
+
+/// GET /admin/api/proxies — 获取默认代理池
+pub(crate) async fn admin_get_proxies(State(state): State<AppState>) -> Response {
+    let proxies = state.adapter.default_proxies().await;
+    json_response(&ProxyPoolResponse { proxies })
+}
+
+/// POST /admin/api/proxies — 替换整个代理池，保存配置并同步到账号池
+pub(crate) async fn admin_put_proxies(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: ProxyPoolRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, &format!("请求格式错误: {}", e)),
+    };
+
+    // 同步到账号池
+    state.adapter.set_default_proxies(req.proxies.clone()).await;
+    // 保存到配置
+    {
+        let mut config = state.config.write().await;
+        config.ds_core.default_proxies = req.proxies;
+        if let Err(e) = config.save(&state.config_path) {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("保存失败: {}", e),
+            );
+        }
+    }
+    json_response(&serde_json::json!({"ok": true}))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────

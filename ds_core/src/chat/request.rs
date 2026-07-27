@@ -184,7 +184,7 @@ impl Chat {
         );
 
         // 2. 创建 session（所有 chunk 共享）
-        let session_id = match self.accounts.create_session(&token).await {
+        let session_id = match self.accounts.create_session(&token, Some(&account_id)).await {
             Ok(id) => id,
             Err(e) => {
                 self.accounts.mark_error(&account_id);
@@ -202,13 +202,13 @@ impl Chat {
         for (i, chunk) in chunks[..chunks.len() - 1].iter().enumerate() {
             let pow_header = match self
                 .accounts
-                .compute_pow_for_target(&token, "/api/v0/chat/completion")
+                .compute_pow_for_target(&token, "/api/v0/chat/completion", Some(&account_id))
                 .await
             {
                 Ok(h) => h,
                 Err(e) => {
                     self.accounts.mark_error(&account_id);
-                    let _ = self.accounts.delete_session(&token, &session_id).await;
+                    let _ = self.accounts.delete_session(&token, &session_id, Some(&account_id)).await;
                     return Err(e);
                 }
             };
@@ -226,13 +226,13 @@ impl Chat {
 
             let mut stream = match self
                 .accounts
-                .completion(&token, &pow_header, &payload)
+                .completion(&token, &pow_header, &payload, Some(&account_id))
                 .await
             {
                 Ok(s) => s,
                 Err(e) => {
                     self.accounts.mark_error(&account_id);
-                    let _ = self.accounts.delete_session(&token, &session_id).await;
+                    let _ = self.accounts.delete_session(&token, &session_id, Some(&account_id)).await;
                     return Err(e);
                 }
             };
@@ -248,7 +248,7 @@ impl Chat {
                 chat_session_id: session_id.clone(),
                 message_id: stop_id,
             };
-            let _ = self.accounts.stop_stream(&token, &stop_payload).await;
+            let _ = self.accounts.stop_stream(&token, &stop_payload, Some(&account_id)).await;
 
             // 消费流直到 close 事件
             wait_close(
@@ -270,13 +270,13 @@ impl Chat {
         let last_chunk = chunks.into_iter().last().unwrap();
         let pow_header = match self
             .accounts
-            .compute_pow_for_target(&token, "/api/v0/chat/completion")
+            .compute_pow_for_target(&token, "/api/v0/chat/completion", Some(&account_id))
             .await
         {
             Ok(h) => h,
             Err(e) => {
                 self.accounts.mark_error(&account_id);
-                let _ = self.accounts.delete_session(&token, &session_id).await;
+                let _ = self.accounts.delete_session(&token, &session_id, Some(&account_id)).await;
                 return Err(e);
             }
         };
@@ -294,13 +294,13 @@ impl Chat {
 
         let mut raw_stream = match self
             .accounts
-            .completion(&token, &pow_header, &payload)
+            .completion(&token, &pow_header, &payload, Some(&account_id))
             .await
         {
             Ok(s) => s,
             Err(e) => {
                 self.accounts.mark_error(&account_id);
-                let _ = self.accounts.delete_session(&token, &session_id).await;
+                let _ = self.accounts.delete_session(&token, &session_id, Some(&account_id)).await;
                 return Err(e);
             }
         };
@@ -387,7 +387,7 @@ impl Chat {
                     "req={} hint 错误: {}", request_id, hint_detail
                 );
             }
-            let _ = self.accounts.delete_session(&token, &session_id).await;
+            let _ = self.accounts.delete_session(&token, &session_id, Some(&account_id)).await;
             log::debug!(
                 target: "ds_core::accounts",
                 "req={} hint 后清理 session: id={}", request_id, session_id
@@ -422,7 +422,7 @@ impl Chat {
                 Box::pin(stream),
                 guard,
                 SessionHandle {
-                    client: self.accounts.client_clone().await,
+                    client: self.accounts.client_for(&account_id).await,
                     token,
                     session_id,
                     message_id: stop_id,
@@ -467,7 +467,7 @@ impl Chat {
         );
 
         // 2. 创建临时 session
-        let session_id = match self.accounts.create_session(&token).await {
+        let session_id = match self.accounts.create_session(&token, Some(&account_id)).await {
             Ok(id) => id,
             Err(e) => {
                 self.accounts.mark_error(&account_id);
@@ -492,6 +492,7 @@ impl Chat {
                     "text/plain",
                     history_content.as_bytes(),
                     request_id,
+                    Some(&account_id),
                 )
                 .await
             {
@@ -515,6 +516,7 @@ impl Chat {
                     &file.content_type,
                     &file.content,
                     request_id,
+                    Some(&account_id),
                 )
                 .await
             {
@@ -535,7 +537,7 @@ impl Chat {
         // 4. 计算 PoW
         let pow_header = match self
             .accounts
-            .compute_pow_for_target(&token, "/api/v0/chat/completion")
+            .compute_pow_for_target(&token, "/api/v0/chat/completion", Some(&account_id))
             .await
         {
             Ok(h) => h,
@@ -565,7 +567,7 @@ impl Chat {
 
         let mut raw_stream = match self
             .accounts
-            .completion(&token, &pow_header, &payload)
+            .completion(&token, &pow_header, &payload, Some(&account_id))
             .await
         {
             Ok(s) => s,
@@ -649,7 +651,7 @@ impl Chat {
                     "req={} hint 错误: {}", request_id, hint_detail
                 );
             }
-            let _ = self.accounts.delete_session(&token, &session_id).await;
+            let _ = self.accounts.delete_session(&token, &session_id, Some(&account_id)).await;
             log::debug!(
                 target: "ds_core::accounts",
                 "req={} hint 后清理 session: id={}", request_id, session_id
@@ -684,7 +686,7 @@ impl Chat {
                 Box::pin(stream),
                 guard,
                 SessionHandle {
-                    client: self.accounts.client_clone().await,
+                    client: self.accounts.client_for(&account_id).await,
                     token,
                     session_id,
                     message_id: stop_id,

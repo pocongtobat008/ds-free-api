@@ -67,6 +67,7 @@ impl OpenAIAdapter {
             proxy_url: config.proxy.url.clone(),
             model_types: config.ds_core.model_types.clone(),
             input_character_limits: config.ds_core.input_character_limits.clone(),
+            default_proxies: config.ds_core.default_proxies.clone(),
         };
         let accounts: Vec<AccountConfig> = config
             .ds_core
@@ -77,9 +78,10 @@ impl OpenAIAdapter {
                 mobile: a.mobile.clone(),
                 area_code: a.area_code.clone(),
                 password: a.password.clone(),
+                proxy_url: Some(a.proxy.clone()).filter(|p| !p.is_empty()),
             })
             .collect();
-        let ds_core = Arc::new(DsCore::new(&core_cfg, accounts).await?);
+        let ds_core = Arc::new(DsCore::new(&core_cfg, accounts, config.ds_core.default_proxies.clone()).await?);
         let model_registry = config.ds_core.model_registry();
         // 预初始化 tiktoken BPE（避免每次请求重建词表）
         let bpe = tiktoken_rs::cl100k_base().ok().map(Arc::new);
@@ -344,6 +346,7 @@ impl OpenAIAdapter {
             mobile: creds.mobile.clone(),
             area_code: creds.area_code.clone(),
             password: creds.password.clone(),
+            proxy_url: Some(creds.proxy.clone()).filter(|p| !p.is_empty()),
         };
         self.ds_core.add_account(&ac).await
     }
@@ -455,6 +458,16 @@ impl OpenAIAdapter {
         }
     }
 
+    /// Get current default proxy pool
+    pub async fn default_proxies(&self) -> Vec<String> {
+        self.ds_core.get_default_proxies()
+    }
+
+    /// Replace the default proxy pool (also resets round-robin)
+    pub async fn set_default_proxies(&self, proxies: Vec<String>) {
+        self.ds_core.set_default_proxies(proxies).await;
+    }
+
     /// 优雅关闭
     pub async fn shutdown(&self) {
         self.ds_core.shutdown().await;
@@ -463,6 +476,10 @@ impl OpenAIAdapter {
     pub async fn reload_config(&self, new_config: &crate::config::Config) -> Result<(), CoreError> {
         // Sync accounts
         self.sync_accounts(&new_config.ds_core.accounts).await;
+        // Update default proxy pool
+        self.ds_core
+            .set_default_proxies(new_config.ds_core.default_proxies.clone())
+            .await;
         // Rebuild model registry
         let registry = new_config.ds_core.model_registry();
         *self.model_registry.write().await = registry;
@@ -484,6 +501,7 @@ impl OpenAIAdapter {
             proxy_url: new_config.proxy.url.clone(),
             model_types: new_config.ds_core.model_types.clone(),
             input_character_limits: new_config.ds_core.input_character_limits.clone(),
+            default_proxies: new_config.ds_core.default_proxies.clone(),
         };
         self.ds_core.reload_config(&core_cfg).await
     }

@@ -66,6 +66,9 @@ pub struct DsCoreSection {
     /// 工具调用标签配置（自定义回退标签）
     #[serde(default)]
     pub tool_call: ToolCallTagConfig,
+    /// 默认代理池（ip:port:user:pass 格式），按 round-robin 分配给无代理的账号
+    #[serde(default)]
+    pub default_proxies: Vec<String>,
 }
 
 impl DsCoreSection {
@@ -124,6 +127,9 @@ pub struct Account {
     pub area_code: String,
     /// 密码
     pub password: String,
+    /// 代理 URL（可选，SOCKS5），如 socks5://user:pass@host:1080
+    #[serde(default)]
+    pub proxy: String,
 }
 
 /// 代理配置
@@ -392,6 +398,7 @@ impl Default for DsCoreSection {
             input_character_limits: default_input_character_limits(),
             model_aliases: Vec::new(),
             tool_call: ToolCallTagConfig::default(),
+            default_proxies: Vec::new(),
         }
     }
 }

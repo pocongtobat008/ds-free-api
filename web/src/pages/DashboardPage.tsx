@@ -172,7 +172,7 @@ export function DashboardPage() {
               {t('dashboard.stats.models')}
             </CardTitle>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="p-0 sm:px-2">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -206,7 +206,7 @@ export function DashboardPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex gap-6">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
             <div className="text-center">
               <div className="text-3xl font-bold">{status?.total ?? '-'}</div>
               <div className="text-sm text-muted-foreground">{t('dashboard.accountPool.total')}</div>
@@ -242,8 +242,9 @@ export function DashboardPage() {
                 ? 'bg-red-500/15 text-red-700 border-red-200'
                 : 'bg-green-500/15 text-green-700 border-green-200';
               return (
-                <Badge key={a.email || a.mobile} variant={variant} className={className}>
-                  {a.email || a.mobile}
+                <Badge key={a.email || a.mobile} variant={variant} className={`${className} max-w-full`}>
+                  <span className="truncate">{a.email || a.mobile}</span>
+                  {a.proxy && <span className="ml-1 opacity-60 font-mono text-[10px] shrink-0 truncate max-w-[80px]">({a.proxy})</span>}
                 </Badge>
               );
             })}

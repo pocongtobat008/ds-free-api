@@ -76,9 +76,9 @@ impl Chat {
                         chat_session_id: s.session_id.clone(),
                         message_id: s.message_id,
                     };
-                    let _ = accounts.stop_stream(&s.token, &payload).await;
+                    let _ = accounts.stop_stream(&s.token, &payload, None).await;
                     let _ = accounts
-                        .delete_session(&s.token, &s.session_id)
+                        .delete_session(&s.token, &s.session_id, None)
                         .await
                         .inspect_err(|e| {
                             log::warn!(

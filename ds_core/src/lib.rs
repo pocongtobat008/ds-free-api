@@ -14,6 +14,7 @@ pub use config::{AccountConfig, DsCoreConfig};
 use accounts::Accounts;
 use chat::Chat;
 use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// 内核层错误类型
 #[derive(Debug, thiserror::Error)]
@@ -44,17 +45,19 @@ impl From<accounts::ClientError> for CoreError {
 pub struct DsCore {
     accounts: Arc<Accounts>,
     chat: Chat,
+    default_proxies: Arc<RwLock<Vec<String>>>,
 }
 
 impl DsCore {
     pub async fn new(
         config: &DsCoreConfig,
         account_creds: Vec<AccountConfig>,
+        default_proxies: Vec<String>,
     ) -> Result<Self, CoreError> {
-        let accounts = Accounts::new(config, account_creds).await?;
+        let accounts = Accounts::new(config, account_creds, default_proxies.clone()).await?;
         let chat = Chat::new(Arc::clone(&accounts), config);
 
-        Ok(Self { accounts, chat })
+        Ok(Self { accounts, chat, default_proxies: Arc::new(RwLock::new(default_proxies)) })
     }
 
     /// 发起对话请求，返回 SSE 字节流 + 账号标识
@@ -101,5 +104,14 @@ impl DsCore {
 
     pub async fn reload_config(&self, config: &DsCoreConfig) -> Result<(), CoreError> {
         self.accounts.reload_config(config).await
+    }
+
+    pub async fn set_default_proxies(&self, proxies: Vec<String>) {
+        *self.default_proxies.write().await = proxies.clone();
+        self.accounts.set_default_proxies(proxies).await;
+    }
+
+    pub fn get_default_proxies(&self) -> Vec<String> {
+        self.default_proxies.blocking_read().clone()
     }
 }

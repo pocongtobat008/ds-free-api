@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { apiFetchConfig, apiSaveConfig, type FullConfig } from '@/lib/api';
+import { apiFetchConfig, apiSaveConfig, apiImportAccounts, type FullConfig } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +21,7 @@ import {
   User,
   Shield,
   Tags,
+  Upload,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -235,6 +236,18 @@ export function ConfigPage() {
                   </Button>
                 </div>
               </div>
+              <div className="flex-1 min-w-[160px]">
+                <label className="text-xs text-muted-foreground">{t('config.ds_core.accounts.proxy')}</label>
+                <Input
+                  value={a.proxy}
+                  placeholder="socks5://user:pass@host:1080"
+                  onChange={(e) => {
+                    const next = [...config.ds_core.accounts];
+                    next[i] = { ...next[i], proxy: e.target.value };
+                    update(['ds_core', 'accounts'], next);
+                  }}
+                />
+              </div>
               <Button
                 variant="ghost"
                 size="icon"
@@ -251,11 +264,84 @@ export function ConfigPage() {
             onClick={() =>
               update(['ds_core', 'accounts'], [
                 ...config.ds_core.accounts,
-                { email: '', mobile: '', area_code: '', password: '' },
+                { email: '', mobile: '', area_code: '', password: '', proxy: '' },
               ])
             }
           >
             <Plus className="h-4 w-4 mr-1" /> {t('config.ds_core.accounts.add')}
+          </Button>
+        </CardContent>
+      </Card>
+
+      {/* ── Account Import ──────────────────────── */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Upload className="h-5 w-5" /> {t('config.sections.accountImport')}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground whitespace-pre-line">
+            {t('config.accountImport.description')}
+          </p>
+          <textarea
+            className="min-h-[120px] w-full font-mono text-xs p-2 border rounded-md bg-background"
+            placeholder={t('config.accountImport.placeholder')}
+            id="import-textarea"
+          />
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                const ta = document.getElementById('import-textarea') as HTMLTextAreaElement;
+                if (!ta || !ta.value.trim()) return;
+                const res = await apiImportAccounts(ta.value);
+                if (res.added > 0) {
+                  ta.value = '';
+                  // Reload config to show new accounts
+                  const cfg = await apiFetchConfig();
+                  setConfig(cfg);
+                }
+                if (res.errors.length > 0) {
+                  alert(`Imported ${res.added} accounts\nErrors:\n${res.errors.join('\n')}`);
+                } else {
+                  alert(`Imported ${res.added} accounts successfully`);
+                }
+              }}
+            >
+              <Upload className="h-4 w-4 mr-1" /> {t('config.accountImport.import')}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* ── Proxy Pool ──────────────────────────── */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Globe className="h-5 w-5" /> {t('config.sections.proxyPool')}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {config.ds_core.default_proxies.map((proxy, i) => (
+            <div key={i} className="flex items-center gap-2 flex-wrap">
+              <Input value={proxy} className="flex-1 min-w-[200px]" onChange={(e) => {
+                const next = [...config.ds_core.default_proxies];
+                next[i] = e.target.value;
+                update(['ds_core', 'default_proxies'], next);
+              }} />
+              <Button variant="ghost" size="icon" className="shrink-0" onClick={() => {
+                update(['ds_core', 'default_proxies'], config.ds_core.default_proxies.filter((_, j) => j !== i));
+              }}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          ))}
+          <Button variant="outline" size="sm" onClick={() => {
+            update(['ds_core', 'default_proxies'], [...config.ds_core.default_proxies, '']);
+          }}>
+            <Plus className="h-4 w-4 mr-1" /> Add Proxy
           </Button>
         </CardContent>
       </Card>
@@ -269,7 +355,7 @@ export function ConfigPage() {
         </CardHeader>
         <CardContent className="space-y-3">
           {config.api_keys.map((k, i) => (
-            <div key={k.key} className="flex items-center gap-2 p-2 border rounded-md">
+            <div key={k.key} className="flex flex-wrap items-center gap-2 p-2 border rounded-md">
               {/* Show/hide toggle */}
               <Button
                 variant="ghost"
@@ -290,7 +376,7 @@ export function ConfigPage() {
                   next[i] = { ...next[i], key: e.target.value };
                   update(['api_keys'], next);
                 }}
-                className="flex-1 font-mono text-xs"
+                className="flex-1 min-w-[120px] font-mono text-xs"
               />
               {/* Copy */}
               <Button
@@ -304,7 +390,7 @@ export function ConfigPage() {
               </Button>
               {/* Description */}
               <input
-                className="flex-1 min-w-[80px] bg-transparent border-b border-dashed border-muted-foreground/30 text-sm px-1 outline-none focus:border-primary"
+                className="w-full sm:flex-1 min-w-[80px] bg-transparent border-b border-dashed border-muted-foreground/30 text-sm px-1 outline-none focus:border-primary"
                 value={k.description}
                 placeholder={t('config.apiKeys.placeholder')}
                 onChange={(e) => {
@@ -467,7 +553,7 @@ export function ConfigPage() {
                   }}
                 />
               </div>
-              <div className="w-20">
+              <div className="w-full sm:w-20">
                 <label className="text-xs text-muted-foreground">{t('config.modelsSection.maxInput')}</label>
                 <Input
                   type="number"
@@ -479,7 +565,7 @@ export function ConfigPage() {
                   }}
                 />
               </div>
-              <div className="w-20">
+              <div className="w-full sm:w-20">
                 <label className="text-xs text-muted-foreground">{t('config.modelsSection.maxOutput')}</label>
                 <Input
                   type="number"
@@ -491,7 +577,7 @@ export function ConfigPage() {
                   }}
                 />
               </div>
-              <div className="w-24">
+              <div className="w-full sm:w-24">
                 <label className="text-xs text-muted-foreground">{t('config.modelsSection.inputCharLimit')}</label>
                 <Input
                   type="number"
@@ -572,7 +658,7 @@ export function ConfigPage() {
                 </Badge>
               ))}
               <Input
-                className="w-48 h-8 text-xs"
+                className="w-full sm:w-48 h-8 text-xs"
                 placeholder="新标签，回车添加"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && e.currentTarget.value.trim()) {
@@ -603,7 +689,7 @@ export function ConfigPage() {
                 </Badge>
               ))}
               <Input
-                className="w-48 h-8 text-xs"
+                className="w-full sm:w-48 h-8 text-xs"
                 placeholder="新标签，回车添加"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && e.currentTarget.value.trim()) {
@@ -635,7 +721,7 @@ export function ConfigPage() {
       <Separator className="my-2" />
 
       {/* ── Action buttons ────────────────────────────────────── */}
-      <div className="flex justify-end gap-3">
+      <div className="flex flex-col-reverse sm:flex-row justify-end gap-3">
         <Button variant="outline" onClick={handleCancel} disabled={saving}>
           {t('config.cancel')}
         </Button>

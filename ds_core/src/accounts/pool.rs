@@ -3,7 +3,7 @@
 //! 1 account = 1 session = 1 concurrency。多并发需横向扩展账号数。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use dashmap::DashMap;
@@ -55,6 +55,8 @@ pub struct AccountStatus {
     pub last_released_ms: i64,
     /// 连续登录失败次数
     pub error_count: u8,
+    /// 代理 URL（如果有）
+    pub proxy: String,
 }
 
 pub struct Account {
@@ -68,6 +70,7 @@ pub struct Account {
     error_count: AtomicU8,
     /// 原始凭据（用于重新登录）
     creds: AccountConfig,
+    pub proxy_url: Option<String>,
 }
 
 /// 连续登录失败上限，达到后标记为 Invalid
@@ -107,7 +110,8 @@ impl Account {
             state: AtomicU8::new(AccountState::Invalid as u8),
             last_released: AtomicI64::new(0),
             error_count: AtomicU8::new(MAX_ERROR_COUNT),
-            creds,
+            creds: creds.clone(),
+            proxy_url: creds.proxy_url,
         }
     }
 }
@@ -146,8 +150,12 @@ impl Drop for AccountGuard {
 pub struct AccountPool {
     /// key = display_id (email or mobile), value = Account
     accounts: DashMap<String, Arc<Account>>,
+    /// Per-account proxy clients
+    account_clients: DashMap<String, DsClient>,
     client: RwLock<Option<DsClient>>,
     solver: RwLock<Option<PowSolver>>,
+    /// Round-robin index for default proxy pool
+    proxy_pool_index: AtomicU64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -185,9 +193,32 @@ impl AccountPool {
     pub fn new() -> Self {
         Self {
             accounts: DashMap::new(),
+            account_clients: DashMap::new(),
             client: RwLock::new(None),
             solver: RwLock::new(None),
+            proxy_pool_index: AtomicU64::new(0),
         }
+    }
+
+    /// Round-robin through default_proxies and return a formatted socks5 URL.
+    /// Input format: ip:port:user:pass → socks5://user:pass@ip:port
+    pub fn get_next_default_proxy(&self, default_proxies: &[String]) -> String {
+        if default_proxies.is_empty() {
+            return String::new();
+        }
+        let index = self.proxy_pool_index.fetch_add(1, Ordering::Relaxed) as usize % default_proxies.len();
+        let raw = &default_proxies[index];
+        let parts: Vec<&str> = raw.split(':').collect();
+        if parts.len() >= 4 {
+            format!("socks5://{}:{}@{}:{}", parts[2], parts[3], parts[0], parts[1])
+        } else {
+            String::new()
+        }
+    }
+
+    /// Reset the round-robin index (called when the pool is replaced).
+    pub fn set_proxy_pool(&self, _proxies: &[String]) {
+        self.proxy_pool_index.store(0, Ordering::Relaxed);
     }
 
     pub async fn init(
@@ -219,7 +250,15 @@ impl AccountPool {
                     } else {
                         creds.email.clone()
                     };
-                    let account = match init_account(&creds, &client, &solver).await {
+                    let account_client = creds.proxy_url.as_ref().and_then(|url| {
+                        if !url.is_empty() {
+                            Some(client.with_proxy(url))
+                        } else {
+                            None
+                        }
+                    });
+                    let used_client = account_client.as_ref().unwrap_or(&client);
+                    let mut account = match init_account(&creds, used_client, &solver).await {
                         Ok(account) => {
                             info!(target: "ds_core::accounts", "Account {} initialized successfully", display_id);
                             account
@@ -230,20 +269,24 @@ impl AccountPool {
                             Account::new_invalid(creds.clone())
                         }
                     };
-                    Some((display_id, Arc::new(account)))
+                    account.proxy_url = creds.proxy_url.clone();
+                    Some((display_id, account_client, Arc::new(account)))
                 }
             })
             .collect();
 
-        let results: Vec<(String, Arc<Account>)> =
+        let results: Vec<(String, Option<DsClient>, Arc<Account>)> =
             join_all(futures).await.into_iter().flatten().collect();
         let idle_count = results
             .iter()
-            .filter(|(_, a)| a.state() == AccountState::Idle)
+            .filter(|(_, _, a)| a.state() == AccountState::Idle)
             .count();
 
-        for (id, account) in &results {
+        for (id, account_client, account) in &results {
             self.accounts.insert(id.clone(), Arc::clone(account));
+            if let Some(client) = account_client {
+                self.account_clients.insert(id.clone(), client.clone());
+            }
         }
 
         if idle_count == 0 {
@@ -260,6 +303,7 @@ impl AccountPool {
         creds: &AccountConfig,
         client: &DsClient,
         solver: &PowSolver,
+        default_proxies: &[String],
     ) -> Result<String, PoolError> {
         let display_id = if creds.email.is_empty() {
             creds.mobile.clone()
@@ -272,9 +316,29 @@ impl AccountPool {
             return Err(PoolError::AlreadyExists(display_id));
         }
 
-        let account = init_account(creds, client, solver).await?;
+        // 如果账号未指定代理，从默认代理池中按 round-robin 分配一个
+        let effective_proxy = if creds.proxy_url.as_ref().map_or(true, |u| u.is_empty()) {
+            let p = self.get_next_default_proxy(default_proxies);
+            if p.is_empty() { None } else { Some(p) }
+        } else {
+            creds.proxy_url.clone()
+        };
+
+        let account_client = effective_proxy.as_ref().and_then(|url| {
+            if !url.is_empty() {
+                Some(client.with_proxy(url))
+            } else {
+                None
+            }
+        });
+        let used_client = account_client.as_ref().unwrap_or(client);
+        let mut account = init_account(creds, used_client, solver).await?;
+        account.proxy_url = effective_proxy;
         let _id = account.display_id().to_string();
         self.accounts.insert(display_id.clone(), Arc::new(account));
+        if let Some(ac) = account_client {
+            self.account_clients.insert(display_id.clone(), ac);
+        }
         info!(target: "ds_core::accounts", "Account {} added dynamically", display_id);
         Ok(display_id)
     }
@@ -369,6 +433,7 @@ impl AccountPool {
                     state: a.state().as_str().to_string(),
                     last_released_ms: a.last_released.load(Ordering::Relaxed),
                     error_count: a.error_count.load(Ordering::Relaxed),
+                    proxy: a.proxy_url.clone().unwrap_or_default(),
                 }
             })
             .collect()
@@ -381,6 +446,13 @@ impl AccountPool {
     pub async fn set_client_solver(&self, client: DsClient, solver: PowSolver) {
         *self.client.write().await = Some(client);
         *self.solver.write().await = Some(solver);
+    }
+
+    pub async fn get_client_for_account(&self, display_id: &str) -> DsClient {
+        if let Some(client) = self.account_clients.get(display_id) {
+            return client.value().clone();
+        }
+        self.client.read().await.clone().expect("DsClient not initialized")
     }
 
     /// 标记账号为 Error 状态（请求失败时调用）
@@ -564,6 +636,7 @@ async fn try_init_account(
         last_released: AtomicI64::new(0),
         error_count: AtomicU8::new(0),
         creds: creds.clone(),
+        proxy_url: creds.proxy_url.clone(),
     })
 }
 

@@ -122,6 +122,11 @@ fn build_router(state: AppState, cors_origins: Vec<String>) -> Router {
         .route("/admin/api/logs", get(admin::admin_logs))
         // Runtime logs
         .route("/admin/api/runtime-logs", get(admin::admin_runtime_logs))
+        // Proxy pool
+        .route("/admin/api/proxies", get(admin::admin_get_proxies))
+        .route("/admin/api/proxies", post(admin::admin_put_proxies))
+        // Account import
+        .route("/admin/api/accounts/import", post(admin::admin_import_accounts))
         .layer(middleware::from_fn(move |req, next| {
             let store = admin_store.clone();
             async move { jwt_middleware(req, next, store).await }

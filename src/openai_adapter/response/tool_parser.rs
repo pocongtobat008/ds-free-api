@@ -353,7 +353,10 @@ pub fn parse_tool_calls_with(xml: &str, cfg: &TagConfig) -> Option<(Vec<ToolCall
 
     let mut calls = Vec::new();
     for item in arr {
-        let name = item.get("name")?.as_str()?.to_string();
+        let name = match item.get("name").and_then(|v| v.as_str()) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => continue,
+        };
         let arguments = item
             .get("arguments")
             .map(|v| {
@@ -393,8 +396,12 @@ fn parse_invoke_calls(inner: &str, prefix: &str, suffix: &str) -> Option<(Vec<To
         let name_attr = &inner[abs_start..];
         let name_start = name_attr.find("name=\"")? + 6;
         let name_end = name_attr[name_start..].find('"')?;
-        let name = &name_attr[name_start..name_start + name_end];
+        let name = name_attr[name_start..name_start + name_end].trim();
         let close_tag = "</invoke>";
+        if name.is_empty() {
+            pos = abs_start + close_tag.len();
+            continue;
+        }
         let rest = &lower[abs_start..];
         let close_pos = rest.find(close_tag)?;
         let invoke_body = &inner[abs_start..abs_start + close_pos + close_tag.len()];

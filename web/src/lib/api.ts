@@ -111,6 +111,7 @@ export interface AccountStatus {
   state: string;
   last_released_ms: number;
   error_count: number;
+  proxy: string;
 }
 
 export interface AdminStatusResponse {
@@ -164,6 +165,7 @@ export interface AccountEntry {
   mobile: string;
   area_code: string;
   password: string;
+  proxy: string;
 }
 
 export interface DsCoreConfig {
@@ -180,6 +182,7 @@ export interface DsCoreConfig {
   input_character_limits: number[];
   model_aliases: string[];
   tool_call: ToolCallTagConfig;
+  default_proxies: string[];
 }
 
 export interface ProxyConfig {
@@ -240,4 +243,31 @@ export async function apiFetchStats(): Promise<StatsSnapshot> {
 
 export async function apiFetchModels(): Promise<ModelListResponse> {
   return apiFetch<ModelListResponse>('/admin/api/models');
+}
+
+// ── Proxy Pool ─────────────────────────────────────────────────────────────
+
+export async function apiFetchProxies(): Promise<{ proxies: string[] }> {
+  return apiFetch('/admin/api/proxies');
+}
+
+export async function apiSaveProxies(proxies: string[]): Promise<{ ok: boolean }> {
+  return apiFetch('/admin/api/proxies', {
+    method: 'POST',
+    body: JSON.stringify({ proxies }),
+  });
+}
+
+// ── Account Import ───────────────────────────────────────────────────────────
+
+export interface ImportResponse {
+  added: number;
+  errors: string[];
+}
+
+export async function apiImportAccounts(accounts: string): Promise<ImportResponse> {
+  return apiFetch<ImportResponse>('/admin/api/accounts/import', {
+    method: 'POST',
+    body: JSON.stringify({ accounts }),
+  });
 }

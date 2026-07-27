@@ -276,6 +276,22 @@ impl DsClient {
         }
     }
 
+    pub fn with_proxy(&self, proxy_url: &str) -> Self {
+        let mut builder = wreq::Client::builder().emulation(Emulation::Chrome136);
+        if let Ok(proxy) = wreq::Proxy::all(proxy_url) {
+            builder = builder.proxy(proxy);
+        }
+        Self {
+            http: builder.build().expect("Failed to build proxied client"),
+            api_base: self.api_base.clone(),
+            wasm_url: self.wasm_url.clone(),
+            user_agent: self.user_agent.clone(),
+            client_version: self.client_version.clone(),
+            client_platform: self.client_platform.clone(),
+            client_locale: self.client_locale.clone(),
+        }
+    }
+
     fn auth_headers(&self, token: &str) -> Result<wreq::header::HeaderMap, ClientError> {
         let mut h = wreq::header::HeaderMap::new();
         h.insert(

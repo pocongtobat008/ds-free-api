@@ -76,7 +76,7 @@ function RequestLogsTab() {
           {t('logs.requestLogs.description')}
         </CardTitle>
       </CardHeader>
-      <CardContent className="p-0">
+      <CardContent className="p-0 sm:px-2">
         <Table>
           <TableHeader>
             <TableRow>
@@ -96,7 +96,7 @@ function RequestLogsTab() {
                   {formatTime(log.timestamp, i18n.language)}
                 </TableCell>
                 <TableCell className="font-mono text-xs">{log.model}</TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">{log.api_key}</TableCell>
+                <TableCell className="font-mono text-xs text-muted-foreground max-w-[80px] lg:max-w-none truncate">{log.api_key}</TableCell>
                 <TableCell className="text-right text-xs text-blue-600">{formatTokens(log.prompt_tokens)}</TableCell>
                 <TableCell className="text-right text-xs text-emerald-600">{formatTokens(log.completion_tokens)}</TableCell>
                 <TableCell className="text-right text-xs">{formatLatency(log.latency_ms)}</TableCell>
@@ -156,13 +156,13 @@ function RuntimeLogsTab() {
           {t('logs.runtimeLogs.description', { total: data?.total ?? '-' })}
         </CardTitle>
       </CardHeader>
-      <CardContent className="p-0">
+      <CardContent className="p-0 sm:px-2">
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-44">{t('logs.runtimeLogs.time')}</TableHead>
-              <TableHead className="w-20">{t('logs.runtimeLogs.level')}</TableHead>
-              <TableHead className="w-40">{t('logs.runtimeLogs.module')}</TableHead>
+              <TableHead className="w-28 lg:w-44">{t('logs.runtimeLogs.time')}</TableHead>
+              <TableHead className="w-16 lg:w-20">{t('logs.runtimeLogs.level')}</TableHead>
+              <TableHead className="w-24 lg:w-40">{t('logs.runtimeLogs.module')}</TableHead>
               <TableHead>{t('logs.runtimeLogs.message')}</TableHead>
             </TableRow>
           </TableHeader>
@@ -204,7 +204,7 @@ function RuntimeLogsTab() {
 
         {/* Pagination */}
         {totalPages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t">
+          <div className="flex items-center justify-between flex-wrap gap-2 px-4 py-3 border-t">
             <span className="text-sm text-muted-foreground">
               {t('logs.runtimeLogs.pageInfo', { current: page + 1, total: totalPages })}
             </span>
