@@ -240,12 +240,48 @@ fn print_waf_hint() {
     warn!(target: "ds_core::client", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
 }
 
+fn generate_user_agents(base_ua: &str) -> Vec<String> {
+    let mut agents = Vec::with_capacity(12);
+    agents.push(base_ua.to_string());
+    // Try to parse "DeepSeek/X.Y.Z Android/N" and generate variations
+    if let Some(rest) = base_ua.strip_prefix("DeepSeek/") {
+        let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+        if parts.len() == 2 {
+            let version = parts[0];
+            let suffix = parts[1];
+            let ver_parts: Vec<&str> = version.splitn(3, '.').collect();
+            if ver_parts.len() == 3 {
+                let major: u32 = ver_parts[0].parse().unwrap_or(2);
+                let minor: u32 = ver_parts[1].parse().unwrap_or(1);
+                let _patch: u32 = ver_parts[2].parse().unwrap_or(1);
+                let variations = [
+                    (major, minor + 1, 0),
+                    (major, minor, 2),
+                    (major + 1, 0, 0),
+                    (major, if minor > 0 { minor - 1 } else { 0 }, 3),
+                    (major, minor + 2, 0),
+                    (major, minor, 0),
+                    (major, minor + 1, 1),
+                    (major, if minor > 0 { minor - 1 } else { 0 }, 1),
+                    (major, minor, 4),
+                    (major + 1, 0, 1),
+                    (major, minor + 2, 1),
+                ];
+                for (maj, min, pat) in variations {
+                    agents.push(format!("DeepSeek/{}.{}.{} {}", maj, min, pat, suffix));
+                }
+            }
+        }
+    }
+    agents
+}
+
 #[derive(Clone)]
 pub struct DsClient {
     http: wreq::Client,
     api_base: String,
     wasm_url: String,
-    user_agent: String,
+    user_agents: Vec<String>,
     client_version: String,
     client_platform: String,
     client_locale: String,
@@ -269,7 +305,7 @@ impl DsClient {
             http: builder.build().expect("构建 HTTP 客户端失败"),
             api_base,
             wasm_url,
-            user_agent,
+            user_agents: generate_user_agents(&user_agent),
             client_version,
             client_platform,
             client_locale,
@@ -285,18 +321,27 @@ impl DsClient {
             http: builder.build().expect("Failed to build proxied client"),
             api_base: self.api_base.clone(),
             wasm_url: self.wasm_url.clone(),
-            user_agent: self.user_agent.clone(),
+            user_agents: self.user_agents.clone(),
             client_version: self.client_version.clone(),
             client_platform: self.client_platform.clone(),
             client_locale: self.client_locale.clone(),
         }
     }
 
+    fn pick_ua(&self) -> &str {
+        let i = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as usize)
+            % self.user_agents.len();
+        &self.user_agents[i]
+    }
+
     fn auth_headers(&self, token: &str) -> Result<wreq::header::HeaderMap, ClientError> {
         let mut h = wreq::header::HeaderMap::new();
         h.insert(
             wreq::header::USER_AGENT,
-            wreq::header::HeaderValue::from_str(&self.user_agent)
+            wreq::header::HeaderValue::from_str(self.pick_ua())
                 .map_err(|e| ClientError::InvalidHeader(format!("User-Agent: {e}")))?,
         );
         h.insert(
@@ -355,7 +400,7 @@ impl DsClient {
         let mut h = wreq::header::HeaderMap::new();
         h.insert(
             wreq::header::USER_AGENT,
-            wreq::header::HeaderValue::from_str(&self.user_agent)
+            wreq::header::HeaderValue::from_str(self.pick_ua())
                 .map_err(|e| ClientError::InvalidHeader(format!("User-Agent: {e}")))?,
         );
         let resp = self

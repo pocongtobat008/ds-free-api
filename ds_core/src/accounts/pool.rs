@@ -156,6 +156,8 @@ pub struct AccountPool {
     solver: RwLock<Option<PowSolver>>,
     /// Round-robin index for default proxy pool
     proxy_pool_index: AtomicU64,
+    /// Minimum interval (ms) between requests from the same account
+    min_request_interval_ms: AtomicU64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -190,13 +192,14 @@ pub enum PoolError {
 }
 
 impl AccountPool {
-    pub fn new() -> Self {
+    pub fn new(min_request_interval_ms: u64) -> Self {
         Self {
             accounts: DashMap::new(),
             account_clients: DashMap::new(),
             client: RwLock::new(None),
             solver: RwLock::new(None),
             proxy_pool_index: AtomicU64::new(0),
+            min_request_interval_ms: AtomicU64::new(min_request_interval_ms),
         }
     }
 
@@ -392,6 +395,7 @@ impl AccountPool {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
         let now_ms = (d.as_secs() * 1000 + u64::from(d.subsec_millis())) as i64;
+        let min_interval = self.min_request_interval_ms.load(Ordering::Relaxed) as i64;
 
         let mut best: Option<Arc<Account>> = None;
         let mut best_idle = i64::MIN;
@@ -401,9 +405,14 @@ impl AccountPool {
             if !account.is_available() {
                 continue;
             }
-            let idle = now_ms - account.last_released.load(Ordering::Relaxed);
-            if idle > best_idle {
-                best_idle = idle;
+            let last_released = account.last_released.load(Ordering::Relaxed);
+            let elapsed = now_ms - last_released;
+            // Skip accounts still within the cooldown window
+            if elapsed < min_interval && last_released > 0 {
+                continue;
+            }
+            if elapsed > best_idle {
+                best_idle = elapsed;
                 best = Some(Arc::clone(account));
             }
         }
@@ -443,6 +452,10 @@ impl AccountPool {
     pub async fn shutdown(&self, _client: &DsClient) {}
 
     /// 存储 client 和 solver 供恢复任务使用
+    pub fn set_min_request_interval(&self, ms: u64) {
+        self.min_request_interval_ms.store(ms, Ordering::Relaxed);
+    }
+
     pub async fn set_client_solver(&self, client: DsClient, solver: PowSolver) {
         *self.client.write().await = Some(client);
         *self.solver.write().await = Some(solver);

@@ -69,6 +69,9 @@ pub struct DsCoreSection {
     /// 默认代理池（ip:port:user:pass 格式），按 round-robin 分配给无代理的账号
     #[serde(default)]
     pub default_proxies: Vec<String>,
+    /// 同一账号两次请求之间的最小间隔（毫秒），用于避免触发 DeepSeek 限流
+    #[serde(default = "default_min_request_interval_ms")]
+    pub min_request_interval_ms: u64,
 }
 
 impl DsCoreSection {
@@ -211,6 +214,10 @@ fn default_user_agent() -> String {
 
 fn default_client_version() -> String {
     "2.0.0".to_string()
+}
+
+fn default_min_request_interval_ms() -> u64 {
+    3000
 }
 
 fn default_client_platform() -> String {
@@ -399,6 +406,7 @@ impl Default for DsCoreSection {
             model_aliases: Vec::new(),
             tool_call: ToolCallTagConfig::default(),
             default_proxies: Vec::new(),
+            min_request_interval_ms: default_min_request_interval_ms(),
         }
     }
 }

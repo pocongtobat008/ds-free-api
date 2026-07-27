@@ -48,7 +48,7 @@ impl Accounts {
         let wasm_bytes = client.get_wasm().await?;
         let solver = PowSolver::new(&wasm_bytes)?;
 
-        let pool = AccountPool::new();
+        let pool = AccountPool::new(config.min_request_interval_ms);
         pool.set_proxy_pool(&default_proxies);
 
         // Auto-assign proxy from pool to accounts that don't have one
@@ -287,6 +287,7 @@ impl Accounts {
         self.pool
             .set_client_solver(client.clone(), solver.clone())
             .await;
+        self.pool.set_min_request_interval(config.min_request_interval_ms);
         *self.client.write().await = client;
         *self.solver.write().await = solver;
         Ok(())

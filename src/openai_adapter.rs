@@ -68,6 +68,7 @@ impl OpenAIAdapter {
             model_types: config.ds_core.model_types.clone(),
             input_character_limits: config.ds_core.input_character_limits.clone(),
             default_proxies: config.ds_core.default_proxies.clone(),
+            min_request_interval_ms: config.ds_core.min_request_interval_ms,
         };
         let accounts: Vec<AccountConfig> = config
             .ds_core
@@ -502,6 +503,7 @@ impl OpenAIAdapter {
             model_types: new_config.ds_core.model_types.clone(),
             input_character_limits: new_config.ds_core.input_character_limits.clone(),
             default_proxies: new_config.ds_core.default_proxies.clone(),
+            min_request_interval_ms: new_config.ds_core.min_request_interval_ms,
         };
         self.ds_core.reload_config(&core_cfg).await
     }

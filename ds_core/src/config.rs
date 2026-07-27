@@ -15,6 +15,7 @@ pub struct DsCoreConfig {
     pub model_types: Vec<String>,
     pub input_character_limits: Vec<u32>,
     pub default_proxies: Vec<String>,
+    pub min_request_interval_ms: u64,
 }
 
 /// 单个账号配置
